@@ -121,7 +121,9 @@ class _SaveNeedState extends State<SaveNeed> {
       _category = intent.category;
       _workers.text = intent.workers?.toString() ?? '';
       _date = intent.date;
-      _message = 'Review the extracted details before saving.';
+      _message = intent.category == null
+          ? 'Review the details. If no category is selected, this will be saved under Other.'
+          : 'Review the extracted details before saving.';
     });
   }
 
@@ -217,12 +219,8 @@ class _SaveNeedState extends State<SaveNeed> {
         count < 1 ||
         count > 999 ||
         text.isEmpty ||
-        _category == null ||
         date == null) {
-      setState(
-        () =>
-            _message = 'Enter a requirement, category, date and 1–999 workers.',
-      );
+      setState(() => _message = 'Enter a requirement, date and 1–999 workers.');
       return;
     }
     setState(() => _saving = true);
@@ -230,7 +228,7 @@ class _SaveNeedState extends State<SaveNeed> {
       await widget.store.add({
         'requirement': text,
         'originalSpeech': _originalSpeech,
-        'category': _category,
+        'category': _category ?? detectServiceCategory(text) ?? otherCategory,
         'workers': count,
         'date': date.toIso8601String(),
         'village': _village,
@@ -294,12 +292,14 @@ class _SaveNeedState extends State<SaveNeed> {
       DropdownButtonFormField<String>(
         initialValue: _category,
         items: [
-          for (final category in const ['Agricultural Workers', 'Other'])
+          for (final category in serviceCategories)
             DropdownMenuItem(value: category, child: Text(category)),
         ],
         // Recreate the form field when intent extraction changes the category.
         key: ValueKey(_category),
-        decoration: const InputDecoration(labelText: 'Service category'),
+        decoration: const InputDecoration(
+          labelText: 'Service category (optional)',
+        ),
         onChanged: _saving
             ? null
             : (value) => setState(() => _category = value),

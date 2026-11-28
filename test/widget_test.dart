@@ -18,34 +18,51 @@ void main() {
     expect(extractIntent('test', DateTime(2026)).workers, isNull);
   });
 
-  testWidgets('confirmed manual need appears immediately and persists', (
-    tester,
-  ) async {
-    SharedPreferencesAsyncPlatform.instance =
-        InMemorySharedPreferencesAsync.empty();
-    final store = DemandStore(SharedPreferencesAsync());
-    await tester.pumpWidget(DemoApp(store: store));
-    await tester.tap(find.text('Save My Need'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).first, sample);
-    await tester.tap(find.text('Extract details from text'));
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.text('Confirm and save'),
-      180,
-      scrollable: find
-          .descendant(
-            of: find.byType(ListView),
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
-    await tester.tap(find.text('Confirm and save'));
-    await tester.pumpAndSettle();
-    expect(find.text('Demand Services'), findsOneWidget);
-    expect(find.text('Workers: 5'), findsOneWidget);
-    final reloaded = await DemandStore(SharedPreferencesAsync()).load();
-    expect(reloaded.single['requirement'], sample);
-    expect(reloaded.single['originalSpeech'], isNull);
-  });
+  test(
+    'recognizes common Telugu services and leaves ambiguous requests open',
+    () {
+      expect(detectServiceCategory('నాకు పెయింటర్లు కావాలి'), 'Painting');
+      expect(detectServiceCategory('పైపు లీక్ అవుతోంది'), 'Plumbing');
+      expect(detectServiceCategory('ఎలక్ట్రీషియన్ కావాలి'), 'Electrical');
+      expect(detectServiceCategory('వడ్రంగి కావాలి'), 'Carpentry');
+      expect(detectServiceCategory('ప్లంబర్ మరియు పెయింటర్ కావాలి'), isNull);
+      expect(detectServiceCategory('నాకు ప్రత్యేక సహాయం కావాలి'), isNull);
+    },
+  );
+
+  for (final (requirement, category) in const [
+    (sample, 'Agricultural Workers'),
+    ('నాకు రేపు ఐదుగురు ప్రత్యేక సహాయకులు కావాలి.', 'Other'),
+  ]) {
+    testWidgets('confirmed need persists under $category', (tester) async {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      final store = DemandStore(SharedPreferencesAsync());
+      await tester.pumpWidget(DemoApp(store: store));
+      await tester.tap(find.text('Save My Need'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, requirement);
+      await tester.tap(find.text('Extract details from text'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Confirm and save'),
+        180,
+        scrollable: find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.tap(find.text('Confirm and save'));
+      await tester.pumpAndSettle();
+      expect(find.text('Demand Services'), findsOneWidget);
+      expect(find.text('Workers: 5'), findsOneWidget);
+      final reloaded = await DemandStore(SharedPreferencesAsync()).load();
+      expect(find.text(category), findsOneWidget);
+      expect(reloaded.single['category'], category);
+      expect(reloaded.single['requirement'], requirement);
+      expect(reloaded.single['originalSpeech'], isNull);
+    });
+  }
 }

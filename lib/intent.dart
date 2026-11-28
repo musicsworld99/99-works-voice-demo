@@ -1,5 +1,27 @@
 typedef NeedIntent = ({String? category, int? workers, DateTime? date});
 
+const otherCategory = 'Other';
+
+final _serviceTerms = {
+  'Agricultural Workers': RegExp('పొలం|పొలంలో|పొలానికి|వ్యవసాయ|పంట|నాట్లు|కోత'),
+  'Painting': RegExp('పెయింటర్|పెయింటింగ్|రంగులు వేయ'),
+  'Plumbing': RegExp('ప్లంబర్|ప్లంబింగ్|పైపు లీక్'),
+  'Electrical': RegExp('ఎలక్ట్రీషియన్|ఎలక్ట్రిషియన్|వైరింగ్|విద్యుత్ పని'),
+  'Carpentry': RegExp('కార్పెంటర్|కార్పెంట్రీ|వడ్రంగి|చెక్క పని'),
+};
+
+final serviceCategories = List<String>.unmodifiable([
+  ..._serviceTerms.keys,
+  otherCategory,
+]);
+
+String? detectServiceCategory(String text) {
+  final matches = _serviceTerms.entries.where(
+    (entry) => entry.value.hasMatch(text),
+  );
+  return matches.length == 1 ? matches.single.key : null;
+}
+
 NeedIntent extractIntent(String text, DateTime now) {
   const numbers = {
     'ఒక': 1,
@@ -40,10 +62,7 @@ NeedIntent extractIntent(String text, DateTime now) {
       ? 0
       : null;
   return (
-    category:
-        RegExp('పొలం|పొలంలో|పొలానికి|వ్యవసాయ|పంట|నాట్లు|కోత').hasMatch(text)
-        ? 'Agricultural Workers'
-        : null,
+    category: detectServiceCategory(text),
     workers: workers,
     date: offset == null
         ? null
