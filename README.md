@@ -23,7 +23,7 @@ Open http://localhost:8080 on the computer running Docker. Alternatively, with F
 
 ## Verification status
 
-- Flutter analysis, four automated tests, and the JavaScript Web release build passed locally. The tests exercised Telugu text extraction, user confirmation, and local persistence and read-back in Demand Services.
+- Flutter analysis, automated tests, and the JavaScript Web release build passed locally. The tests exercised Telugu text extraction, user confirmation, and local persistence and read-back in Demand Services. Synthetic speech events also verified Telugu-script alternatives, recovery from interim results, and microphone permission errors.
 - Live microphone recognition and Telugu spoken playback have not been verified. Docker Engine and Compose were unavailable in the verification environment, so Docker startup has not been tested.
 - Judges can use the typed Telugu path without a microphone account or production credentials.
 

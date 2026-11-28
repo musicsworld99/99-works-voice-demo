@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:speech_to_text/speech_recognition_error.dart';
+import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 import 'intent.dart';
@@ -104,12 +107,17 @@ class _SaveNeedState extends State<SaveNeed> {
   bool _starting = false;
   bool _saving = false;
   bool _saved = false;
-  bool _receivedSpeech = false;
+  bool _voiceActive = false;
+  String? _latestTelugu;
+  Timer? _finishTimer;
+  static final _teluguLetters = RegExp(r'[అ-హౘ-ౚ]');
   String _message = '';
 
   @override
   void dispose() {
-    _speech.cancel();
+    _finishTimer?.cancel();
+    _detachSpeechListeners();
+    if (_voiceActive) unawaited(_cancelVoice());
     _requirement.dispose();
     _workers.dispose();
     super.dispose();
@@ -127,91 +135,171 @@ class _SaveNeedState extends State<SaveNeed> {
     });
   }
 
+  void _detachSpeechListeners() {
+    if (_speech.statusListener == _onSpeechStatus) {
+      _speech.statusListener = null;
+    }
+    if (_speech.errorListener == _onSpeechError) {
+      _speech.errorListener = null;
+    }
+  }
+
+  Future<void> _cancelVoice() async {
+    try {
+      await _speech.cancel();
+    } catch (_) {
+      // The browser recognizer may already be closed.
+    }
+  }
+
+  void _finishVoice([String? message]) {
+    if (!mounted || !_voiceActive) return;
+    _finishTimer?.cancel();
+    final transcript = _latestTelugu;
+    setState(() => _voiceActive = false);
+    unawaited(_cancelVoice());
+    if (transcript != null) {
+      _extract(transcript);
+      if (message != null) {
+        setState(() => _message = '$message Review the captured Telugu text.');
+      }
+    } else {
+      setState(
+        () => _message = message ?? 'No Telugu-script speech was recognized. Try again or type the requirement.',
+      );
+    }
+  }
+
+  void _waitForFinalResult() {
+    if (!_voiceActive) return;
+    _finishTimer ??= Timer(
+      const Duration(milliseconds: 500),
+      () => _finishVoice(),
+    );
+  }
+
+  void _onSpeechStatus(String status) {
+    if (!mounted || !_voiceActive) return;
+    if (status == SpeechToText.doneStatus) {
+      _finishVoice();
+    } else if (status == SpeechToText.notListeningStatus) {
+      // Some browsers end with an interim result or deliver a final result shortly after.
+      _waitForFinalResult();
+    } else if (status == SpeechToText.listeningStatus) {
+      setState(() => _message = 'Listening in Telugu…');
+    }
+  }
+
+  void _onSpeechError(SpeechRecognitionError error) {
+    _finishVoice(switch (error.errorMsg) {
+      'not-allowed' ||
+      'service-not-allowed' ||
+      'error_permission' ||
+      'error_not_allowed' => 'Allow microphone and speech recognition access, or type your requirement.',
+      'not supported' ||
+      'speech_not_supported' ||
+      'language-not-supported' ||
+      'language-unavailable' ||
+      'error_language_not_supported' ||
+      'error_language_unavailable' => 'Telugu speech recognition is unavailable. Use a supported browser or type your requirement.',
+      'audio-capture' => 'No microphone was available. Check your microphone or type your requirement.',
+      'no-speech' || 'error_no_match' || 'error_speech_timeout' =>
+        'No clear speech was recognized. Try again or type your requirement.',
+      _ => 'Telugu recognition stopped. Try again or type your requirement.',
+    });
+  }
+
+  void _onSpeechResult(SpeechRecognitionResult result) {
+    if (!mounted || !_voiceActive) return;
+    final transcript = result.alternates
+        .map((item) => item.recognizedWords)
+        .where(_teluguLetters.hasMatch)
+        .firstOrNull;
+    if (transcript != null) {
+      _latestTelugu = transcript;
+      _requirement.value = TextEditingValue(
+        text: transcript,
+        selection: TextSelection.collapsed(offset: transcript.length),
+      );
+      setState(() => _originalSpeech = transcript);
+    }
+    // The plugin signals completion separately. Waiting keeps partial results
+    // editable on completion and avoids ending a continuous session too early.
+  }
+
   Future<void> _listen() async {
-    if (_speech.isListening) {
-      await _speech.stop();
+    if (_starting || _saving) return;
+    if (_voiceActive) {
+      try {
+        await _speech.stop();
+        _waitForFinalResult();
+      } catch (_) {
+        _finishVoice('Could not stop the microphone normally.');
+      }
       return;
     }
-    if (_starting || _saving) return;
+    _finishTimer?.cancel();
+    _finishTimer = null;
     setState(() {
       _starting = true;
-      _receivedSpeech = false;
+      _voiceActive = true;
+      _latestTelugu = null;
       _message = 'Starting Telugu microphone…';
     });
     try {
       final available = await _speech.initialize(
-        onStatus: (status) {
-          if (!mounted) return;
-          setState(() {
-            if (status == SpeechToText.doneStatus && !_receivedSpeech) {
-              _message = 'No clear speech was recognized. Try again or type the requirement.';
-            }
-          });
-        },
-        onError: (error) {
-          if (!mounted) return;
-          setState(
-            () => _message = switch (error.errorMsg) {
-              'error_permission' || 'error_not_allowed' => 'Microphone permission denied. Allow access or use manual entry.',
-              'error_no_match' || 'error_speech_timeout' => 'No clear speech was recognized. Try again or type the requirement.',
-              _ => 'Telugu recognition could not complete. Try again or use manual entry.',
-            },
-          );
-        },
+        onStatus: _onSpeechStatus,
+        onError: _onSpeechError,
       );
       if (!mounted) return;
       if (!available) {
-        setState(
-          () => _message = 'Microphone permission or browser speech recognition is unavailable. Use manual entry.',
+        _finishVoice(
+          'Microphone permission or browser speech recognition is unavailable. Use manual entry.',
         );
         return;
       }
-      // Browser recognition supports a requested language but does not expose a locale inventory.
-      String locale = 'te-IN';
-      if (!kIsWeb) {
+      if (!_voiceActive) return;
+      // initialize() keeps its original listeners when the singleton is reused.
+      _speech.statusListener = _onSpeechStatus;
+      _speech.errorListener = _onSpeechError;
+      const locale = 'te-IN';
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
         final locales = await _speech.locales();
-        if (!mounted) return;
-        final supported = locales
-            .where(
-              (item) =>
-                  item.localeId.replaceAll('_', '-').toLowerCase() == 'te-in',
-            )
-            .firstOrNull;
-        if (supported == null) {
-          setState(
-            () => _message = 'This speech engine does not list Telugu (India). Use manual entry.',
+        if (!mounted || !_voiceActive) return;
+        if (!locales.any(
+          (item) => item.localeId.replaceAll('_', '-').toLowerCase() == 'te-in',
+        )) {
+          _finishVoice(
+            'This speech engine does not list Telugu (India). Use manual entry.',
           );
           return;
         }
-        locale = supported.localeId;
       }
       await _speech.listen(
         listenOptions: SpeechListenOptions(
           localeId: locale,
-          partialResults: true,
           listenMode: ListenMode.dictation,
+          partialResults: true,
+          listenFor: const Duration(seconds: 60),
+          pauseFor: const Duration(seconds: 5),
         ),
-        onResult: (result) {
-          if (!mounted || result.recognizedWords.trim().isEmpty) return;
-          _receivedSpeech = true;
-          _requirement.text = result.recognizedWords;
-          setState(() => _originalSpeech = result.recognizedWords);
-          if (result.finalResult) _extract(result.recognizedWords);
-        },
+        onResult: _onSpeechResult,
       );
     } catch (_) {
-      if (mounted) {
-        setState(
-          () => _message = 'Could not start Telugu speech recognition. Check microphone access or type your request.',
-        );
-      }
+      _finishVoice(
+        'Could not start Telugu speech recognition. Check microphone access or type your request.',
+      );
     } finally {
-      if (mounted) setState(() => _starting = false);
+      if (mounted) {
+        setState(() => _starting = false);
+      } else {
+        _detachSpeechListeners();
+      }
     }
   }
 
   Future<void> _save() async {
-    if (_saving || _saved || _starting || _speech.isListening) return;
+    if (_saving || _saved || _starting || _voiceActive) return;
     final count = int.tryParse(_workers.text.trim());
     final text = _requirement.text.trim();
     final date = _date;
@@ -269,14 +357,14 @@ class _SaveNeedState extends State<SaveNeed> {
       const Text('Speak in Telugu or type your requirement below.'),
       FilledButton.icon(
         onPressed: _starting || _saving ? null : _listen,
-        icon: Icon(_speech.isListening ? Icons.stop : Icons.mic),
-        label: Text(_speech.isListening ? 'Stop listening' : 'Speak in Telugu'),
+        icon: Icon(_voiceActive ? Icons.stop : Icons.mic),
+        label: Text(_voiceActive ? 'Stop listening' : 'Speak in Telugu'),
       ),
       TextField(
         controller: _requirement,
         maxLines: 3,
         maxLength: 500,
-        enabled: !_speech.isListening && !_saving,
+        enabled: !_voiceActive && !_saving,
         decoration: const InputDecoration(
           labelText: 'Requirement (voice or manual input)',
         ),
@@ -284,7 +372,7 @@ class _SaveNeedState extends State<SaveNeed> {
       if (_originalSpeech case final String spoken)
         Text('Original voice transcript: $spoken'),
       OutlinedButton(
-        onPressed: _starting || _saving || _speech.isListening
+        onPressed: _starting || _saving || _voiceActive
             ? null
             : () => _extract(_requirement.text),
         child: const Text('Extract details from text'),
@@ -342,7 +430,7 @@ class _SaveNeedState extends State<SaveNeed> {
       if (_message.isNotEmpty)
         Semantics(liveRegion: true, child: Text(_message)),
       FilledButton(
-        onPressed: _saving || _saved || _starting || _speech.isListening
+        onPressed: _saving || _saved || _starting || _voiceActive
             ? null
             : _save,
         child: Text(_saving ? 'Saving…' : 'Confirm and save'),
